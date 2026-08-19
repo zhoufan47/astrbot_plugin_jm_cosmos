@@ -23,6 +23,8 @@ class JMCosmosService:
         # OpenCC converter
         self.cc = opencc.OpenCC('t2s.json')
         current_dir = os.path.dirname(os.path.abspath(__file__))
+        # 画风评估提示词文件，由用户自行编辑
+        self.art_style_prompt_path = os.path.join(current_dir, "templates", "art_style_prompt.txt")
         # 性癖报告模板，由插件初始化时加载
         self.report_template = ""
         template_path = os.path.join(current_dir, "templates", "investigation_report.html")
@@ -209,6 +211,54 @@ class JMCosmosService:
         except Exception as e:
             logger.error(f"渲染报告图片失败: {e}")
             return None
+
+    async def evaluate_art_style(self, comic_id: str, image_path: str, llm_provider) -> Tuple[bool, str]:
+        """将漫画封面图片发送给 LLM 进行画风评分研判
+        Args:
+            comic_id: 漫画ID
+            image_path: 封面图片本地路径
+            llm_provider: LLM provider 实例
+        Returns:
+            (是否成功, 评估详情/失败原因)
+        """
+        if not llm_provider:
+            return False, "未配置用于画风评估的 LLM 提供商"
+
+        # 读取提示词文件（每次实时读取，方便用户随时修改）
+        try:
+            with open(self.art_style_prompt_path, "r", encoding="utf-8") as f:
+                prompt = f.read().strip()
+        except FileNotFoundError:
+            logger.warning(f"画风评估提示词文件不存在: {self.art_style_prompt_path}")
+            prompt = ""
+
+        if not prompt:
+            # 提示词文件为空时使用兑底提示词，保证功能可用
+            logger.warning("画风评估提示词为空，使用内置兑底提示词")
+            prompt = (
+                "你是一位专业的漫画画风鉴赏师。请对这张漫画图片的画风进行评分与研判：\n"
+                "1. 给出 0-10 分的画风评分\n"
+                "2. 从线条、上色、构图、细节表现等方面分析优缺点\n"
+                "3. 给出整体风格印象与一句话总结\n"
+                "请使用中文回复，纯文本输出，不要使用 markdown 格式。"
+            )
+
+        try:
+            logger.info(f"正在调用 LLM 评估漫画 [{comic_id}] 的画风...")
+            image_url = f"file://{os.path.abspath(image_path)}"
+            response = await llm_provider.text_chat(
+                prompt=prompt,
+                image_urls=[image_url],
+            )
+            result = response.completion_text
+            if result:
+                logger.info(f"画风评估完成，长度: {len(result)} 字符")
+                return True, result.strip()
+            logger.warning("LLM 画风评估返回结果为空")
+            return False, "LLM 返回结果为空"
+        except Exception as e:
+            logger.error(f"LLM 画风评估失败: {e}")
+            return False, f"画风评估失败: {e}"
 
     async def get_pdf_file(self, comic_id: str) -> Optional[str]:
         path = await asyncio.to_thread(self.storage.get_pdf_path, comic_id)

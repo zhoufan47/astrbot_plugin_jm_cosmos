@@ -19,7 +19,7 @@ from .service import JMCosmosService
     "jm_cosmos",
     "zhoufan47",
     "全能型JM漫画下载与管理工具 (Refactored)",
-    "1.10.1",
+    "1.11",
     "https://github.com/zhoufan47/astrbot_plugin_jm_cosmos",
 )
 class JMCosmosPlugin(Star):
@@ -118,6 +118,64 @@ class JMCosmosPlugin(Star):
 
                 # 直接发送文件组件，AstrBot 会自动处理适配器逻辑
                 yield event.chain_result([File(name=f"{comic_id}.pdf", file=pdf_path)])
+
+            # 4. 画风评估：直接使用已下载的封面图片发送给 LLM 评分研判
+            try:
+                if not self.cfg.art_style_evaluate_enabled:
+                    logger.info("画风评估功能已关闭，跳过")
+                elif cover_path:
+                    yield event.plain_result(f"🎨 正在对 [{comic_id}] 进行画风评估，请稍候...")
+                    # 获取LLM provider：优先使用画风评估专用provider，
+                    # 其次使用通用LLM provider，最后使用当前默认模型
+                    llm_provider = None
+                    if self.cfg.art_style_llm_provider_id:
+                        llm_provider = self.context.get_provider_by_id(
+                            self.cfg.art_style_llm_provider_id)
+                        if not llm_provider:
+                            logger.warning(
+                                f"画风评估专用LLM提供商 [{self.cfg.art_style_llm_provider_id}] 未找到，回退到其他提供商")
+                    if not llm_provider:
+                        llm_provider = self.context.get_provider_by_id(
+                            self.cfg.llm_provider_id) or self.context.get_using_provider()
+                    if not llm_provider:
+                        yield event.plain_result(f"⚠️ 未找到可用的 LLM 提供商，跳过画风评估")
+                    else:
+                        success, evaluation = await self.service.evaluate_art_style(
+                            comic_id, cover_path, llm_provider
+                        )
+                        if success:
+                            yield event.plain_result(f"🎨 [{comic_id}] 画风评估报告：\n{evaluation}")
+                        else:
+                            yield event.plain_result(f"⚠️ [{comic_id}] 画风评估失败：{evaluation}")
+                else:
+                    logger.warning(f"漫画 [{comic_id}] 无封面图片，跳过画风评估")
+                    yield event.plain_result(f"⚠️ 漫画 [{comic_id}] 无封面图片，跳过画风评估")
+            except Exception as e:
+                logger.error(f"画风评估过程发生异常: {e}")
+                yield event.plain_result(f"⚠️ 画风评估过程发生异常: {e}")
+
+            # 5. 标签推荐：过滤无效标签后，查询数据库中常下载该类漫画的用户并@TA
+            try:
+                if info and info.tags:
+                    invalid_tags = {'中文', '汉化', '翻译', '字幕', '原版', '完整版', '单行本'}
+                    valid_tags = [t for t in info.tags if t and t.strip() not in invalid_tags]
+                    components = []
+                    for tag in valid_tags:
+                        rec = await asyncio.to_thread(
+                            self.service.db.get_top_download_user_by_tag, tag, 20
+                        )
+                        if not rec:
+                            continue
+                        rec_user_id, rec_count = rec
+                        rec_user = await asyncio.to_thread(self.service.db.get_user_by_id, rec_user_id)
+                        if rec_user:
+                            components.append(Plain(f"TAG:{tag} 推荐用户："))
+                            components.append(At(qq=rec_user.UserId))
+                            components.append(Plain(f"(该类下载{rec_count}次)\n"))
+                    if components:
+                        yield event.chain_result(components)
+            except Exception as e:
+                logger.error(f"标签推荐过程发生异常: {e}")
 
 
     @filter.llm_tool(name="download_comic")

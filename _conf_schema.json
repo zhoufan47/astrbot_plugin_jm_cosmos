@@ -85,5 +85,18 @@
         "type": "string",
         "default": "",
         "_special": "select_provider"
+    },
+  "art_style_evaluate_enabled": {
+        "description": "是否启用画风评估",
+        "type": "bool",
+        "hint": "下载漫画后是否自动进行画风评估",
+        "default": true
+    },
+  "art_style_llm_provider_id": {
+        "description": "用于画风评估的LLM提供商",
+        "hint": "画风评估功能专用的LLM提供商ID。留空则回退到上方\"用于分析画像的LLM提供商\"或当前默认对话模型。",
+        "type": "string",
+        "default": "",
+        "_special": "select_provider"
     }
 } 

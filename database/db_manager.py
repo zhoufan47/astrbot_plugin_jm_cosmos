@@ -422,6 +422,35 @@ class DBManager:
             logger.error(f"获取漫画的最初下载用户时发生错误：{e}")
             return "10000"
 
+    def get_top_download_user_by_tag(self, custom_tag: str, min_count: int = 20):
+        """
+        查询下载含指定标签漫画次数超过 min_count 的用户（下载次数最多的一个）
+        Args:
+            custom_tag: 标签
+            min_count: 下载次数阈值（不含）
+        Returns:
+            元组 (UserId, 下载次数)，无满足条件的用户时返回 None
+        """
+        try:
+            logger.info(f"查询标签[{custom_tag}]下载次数超过{min_count}的用户")
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.cursor()
+                cursor.execute("""SELECT A.UserId, COUNT(A.ComicId) AS download_count
+                                    FROM Downloads A
+                                    LEFT JOIN Comics B ON A.ComicId = B.ComicId
+                                    WHERE B.Tags LIKE '%' || ? || '%'
+                                    GROUP BY A.UserId
+                                    HAVING download_count > ?
+                                    ORDER BY download_count DESC
+                                    LIMIT 1
+                                """, (custom_tag, min_count))
+                result = cursor.fetchone()
+                logger.info(f"标签[{custom_tag}]推荐用户查询结果: {result}")
+                return result
+        except Exception as e:
+            logger.error(f"查询标签[{custom_tag}]推荐用户时发生错误：{e}")
+            return None
+
     def is_comic_exists(self, comic_id):
         try:
             logger.info(f"查询漫画数据是否存在: {comic_id}")

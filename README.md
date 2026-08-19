@@ -68,7 +68,8 @@ JM-Cosmos 是一个基于 AstrBot 开发的 JM 漫画下载插件，支持漫画
 - `/jm [ID]` - 下载漫画为 PDF 并发送
 - `/jminfo [ID]` - 查看漫画信息
 - `/jmlogin` - 登陆
-
+- `/xp大调查 @用户` 调查某个用户的XP，可能会被LLM审核阻断
+- `/jmupdate` 更新jm组件库，需要手动重启astrbot
 ### 搜索功能
 
 - `/jmsearch [关键词] [序号]` - 搜索漫画
