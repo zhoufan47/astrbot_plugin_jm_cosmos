@@ -59,6 +59,31 @@ class JMProvider:
         pdf_dir=self.storage.dirs.get("pdfs")
         download_dir=self.storage.dirs.get("downloads")
         """配置 jmcomic 的 Option"""
+        # 只有配置了密码才传 encrypt：jmcomic 2.7.14 起会在 option 构造阶段校验 encrypt，
+        # password 为 None 会直接抛异常；更早的版本则会把 None 转成字面量 "None" 当作 PDF 密码
+        img2pdf_kwargs = {
+            "pdf_dir": pdf_dir,
+            "filename_rule": "Aid",
+        }
+        if self.config.pdf_password:
+            img2pdf_kwargs["encrypt"] = {"password": self.config.pdf_password}
+
+        # 只有配置了账号密码才挂 login 插件，否则每次初始化都会打一条参数校验异常日志
+        plugins = {
+            "after_album": [{
+                "plugin": "img2pdf",
+                "kwargs": img2pdf_kwargs,
+            }]
+        }
+        if self.config.jm_username and self.config.jm_passwd:
+            plugins["after_init"] = [{
+                "plugin": "login",
+                "kwargs": {
+                    "username": self.config.jm_username,
+                    "password": self.config.jm_passwd,
+                }
+            }]
+
         # 构建配置字典 (简化原代码的构建过程)
         option_dict = {
             "client": {
@@ -88,26 +113,7 @@ class JMProvider:
                 },
             },
             # 配置插件：下载完自动转PDF
-            "plugins": {
-                "after_init":[{
-                  "plugin":"login",
-                    "kwargs": {
-                        "username": self.config.jm_username,
-                        "password": self.config.jm_passwd
-                    }
-                }],
-                "after_album": [{
-                    "plugin": "img2pdf",
-                    "kwargs": {
-                        "pdf_dir": pdf_dir,
-                        "filename_rule": "Aid",
-                        # 如果需要加密 PDF 可以在这里加
-                        "encrypt": {
-                            "password": self.config.pdf_password
-                        }
-                    }
-                }]
-            }
+            "plugins": plugins
         }
         logger.info(f"download存储目录: {download_dir}")
         logger.info(f"pdf存储目录: {pdf_dir}")
@@ -119,13 +125,28 @@ class JMProvider:
     def login(self) -> bool:
         """执行登录"""
         try:
-            if not self.client:
-                self.client = self.option.new_jm_client()
+            # 把最新凭证写回 option.auth，让 jmcomic 在 download_album 时自动登录也用这份凭证
+            auth = getattr(self.option, "auth", None)
+            if auth is not None:
+                auth["username"] = self.config.jm_username
+                auth["password"] = self.config.jm_passwd
+
             if self.config.is_jm_login and self.config.jm_username and self.config.jm_passwd:
                 logger.info(f"JMComic 登录尝试: {self.config.jm_username},{self.config.jm_passwd}")
-                login_resp = self.client.login(self.config.jm_username, self.config.jm_passwd)
+                login_with_option_auth = getattr(self.option, "login_with_option_auth", None)
+                if login_with_option_auth is not None:
+                    # 登录态写在 option.auth 上，重建 client 才能带上会话
+                    login_resp = login_with_option_auth(force=True)
+                    self.client = None
+                else:
+                    if not self.client:
+                        self.client = self.option.new_jm_client()
+                    login_resp = self.client.login(self.config.jm_username, self.config.jm_passwd)
                 logger.info(f"JMComic 登录返回信息: {login_resp}")
                 logger.info(f"JMComic 登录成功")
+
+            if not self.client:
+                self.client = self.option.new_jm_client()
             return True
         except Exception as e:
             logger.error(f"JMComic 登录失败: {e}")
@@ -195,10 +216,10 @@ class JMProvider:
                 if "文本没有匹配上字段" in error_msg and "pattern:" in error_msg:
                     # 尝试手动解析HTML
                     try:
-                        html_content = self.client._postman.get_html(
+                        resp = self.client.get(
                             f"https://{self.config.domain_list[0]}/album/{album_id}"
                         )
-                        title = extract_title_from_html(html_content)
+                        title = extract_title_from_html(resp.text)
                         return (
                             False,
                             f"解析漫画信息失败，网站结构可能已更改，但找到了标题: {title}",
