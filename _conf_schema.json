@@ -73,6 +73,12 @@
         "hint": "DiscordPoster工具API的地址",
         "default": ""
     },
+  "survival_mode": {
+        "description": "生存模式",
+        "type": "bool",
+        "hint": "启用后仅发送 PDF 文件和错误提示（以 ❌ 开头的消息），不发送任何其他信息，同时关闭 Discord 转发与画风评估",
+        "default": false
+    },
   "pdf_password": {
     "description": "PDF密码",
     "type": "string",

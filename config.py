@@ -18,6 +18,7 @@ class PluginConfig(BaseModel):
     is_discord_post: bool = False
     discord_post_api_url: Optional[str] = None
     pdf_password: Optional[str] = None
+    survival_mode: bool = False
     llm_provider_id: Optional[str] = None
     art_style_evaluate_enabled: bool = True
     art_style_llm_provider_id: Optional[str] = None

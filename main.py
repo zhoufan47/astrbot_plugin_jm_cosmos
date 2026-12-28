@@ -15,6 +15,29 @@ from .config import PluginConfig
 from .service import JMCosmosService
 
 
+class _SurvivalEvent:
+    """生存模式下的 event 代理：只放行 PDF 文件和以 ❌ 开头的错误提示，其余消息替换为空结果"""
+
+    def __init__(self, event: AstrMessageEvent):
+        self._event = event
+
+    def __getattr__(self, name):
+        return getattr(self._event, name)
+
+    def plain_result(self, text):
+        if isinstance(text, str) and text.lstrip().startswith("❌"):
+            return self._event.plain_result(text)
+        return self._event.chain_result([])
+
+    def chain_result(self, chain):
+        if any(isinstance(comp, File) for comp in chain):
+            return self._event.chain_result(chain)
+        return self._event.chain_result([])
+
+    def image_result(self, path):
+        return self._event.chain_result([])
+
+
 @register(
     "jm_cosmos",
     "zhoufan47",
@@ -37,6 +60,10 @@ class JMCosmosPlugin(Star):
         )
         self._report_template = ""
         logger.info(f"JMCosmos Refactored Loaded. Debug={self.cfg.debug_mode}")
+
+    def _gate_event(self, event: AstrMessageEvent) -> AstrMessageEvent:
+        """生存模式下把 event 换成静默代理，否则原样返回"""
+        return _SurvivalEvent(event) if self.cfg.survival_mode else event
 
     async def initialize(self):
         try:
@@ -64,6 +91,7 @@ class JMCosmosPlugin(Star):
     @filter.command("jm")
     async def cmd_download(self, event: AstrMessageEvent,comic_id:str):
         """下载漫画: /jm [ID]"""
+        event = self._gate_event(event)
         sender_id = event.get_sender_id()
         sender_name = event.get_sender_name()
 
@@ -98,7 +126,7 @@ class JMCosmosPlugin(Star):
             if info and pdf_path:
                 try:
                     # 构造 info 消息列表 (discordPoster通常接收一个组件列表或字符串)
-                    if self.cfg.is_discord_post:
+                    if self.cfg.is_discord_post and not self.cfg.survival_mode:
                         await discordPoster.post_to_discord(
                             comic_id,
                             f"{info.id}-{info.title}",
@@ -121,7 +149,9 @@ class JMCosmosPlugin(Star):
 
             # 4. 画风评估：直接使用已下载的封面图片发送给 LLM 评分研判
             try:
-                if not self.cfg.art_style_evaluate_enabled:
+                if self.cfg.survival_mode:
+                    logger.info("生存模式已启用，跳过画风评估")
+                elif not self.cfg.art_style_evaluate_enabled:
                     logger.info("画风评估功能已关闭，跳过")
                 elif cover_path:
                     yield event.plain_result(f"🎨 正在对 [{comic_id}] 进行画风评估，请稍候...")
@@ -156,7 +186,7 @@ class JMCosmosPlugin(Star):
 
             # 5. 标签推荐：过滤无效标签后，查询数据库中常下载该类漫画的用户并@TA
             try:
-                if info and info.tags:
+                if not self.cfg.survival_mode and info and info.tags:
                     invalid_tags = {'中文', '汉化', '翻译', '字幕', '原版', '完整版', '单行本'}
                     valid_tags = [t for t in info.tags if t and t.strip() not in invalid_tags]
                     components = []
@@ -185,6 +215,7 @@ class JMCosmosPlugin(Star):
         Args:
             comic_id(string): 本子ID、漫画ID
         '''
+        event = self._gate_event(event)
         sender_id = event.get_sender_id()
         sender_name = event.get_sender_name()
 
@@ -219,7 +250,7 @@ class JMCosmosPlugin(Star):
             if info and pdf_path:
                 try:
                     # 构造 info 消息列表 (discordPoster通常接收一个组件列表或字符串)
-                    if self.cfg.is_discord_post:
+                    if self.cfg.is_discord_post and not self.cfg.survival_mode:
                         await discordPoster.post_to_discord(
                             comic_id,
                             f"{info.id}-{info.title}",
@@ -244,6 +275,7 @@ class JMCosmosPlugin(Star):
     @filter.command("xp大调查")
     async def cmd_investigate(self, event: AstrMessageEvent):
         """调查指定用户的性癖: /jm大调查 @用户"""
+        event = self._gate_event(event)
         # 从消息中提取@的用户ID
         target_user_id = None
         for comp in event.message_obj.message:
@@ -282,6 +314,7 @@ class JMCosmosPlugin(Star):
     @filter.command("jminfo")
     async def cmd_info(self, event: AstrMessageEvent,comic_id:str):
         """查看详情: /jminfo [ID]"""
+        event = self._gate_event(event)
         info, cover_path = await self.service.get_comic_info(comic_id)
 
         if not info:
@@ -308,6 +341,7 @@ class JMCosmosPlugin(Star):
 
     @filter.command("jmpassword")
     async def jmpassword(self, event: AstrMessageEvent):
+        event = self._gate_event(event)
         current_password = self.cfg.pdf_password
         yield event.plain_result(f"当前密码【{current_password}】")
 
@@ -316,6 +350,7 @@ class JMCosmosPlugin(Star):
         '''查询当前本子的密码
 
         '''
+        event = self._gate_event(event)
         current_password = self.cfg.pdf_password
         yield event.plain_result(f"当前密码【{current_password}】")
 
@@ -323,6 +358,7 @@ class JMCosmosPlugin(Star):
     @filter.command("jmsearch")
     async def cmd_search(self, event: AstrMessageEvent):
         """搜索: /jmsearch [关键词]"""
+        event = self._gate_event(event)
         args = event.message_str.strip().split()
         if len(args) < 2:
             return
@@ -344,6 +380,7 @@ class JMCosmosPlugin(Star):
     @filter.command("jmlogin")
     async def cmd_login(self, event: AstrMessageEvent):
         """登录JM帐号: /jmlogin [用户名] [密码] (不带参数则使用配置)"""
+        event = self._gate_event(event)
         args = event.message_str.strip().split()
 
         # 默认使用配置中的账号密码
@@ -390,6 +427,7 @@ class JMCosmosPlugin(Star):
         /jmstat 炼铜
         """
 
+        event = self._gate_event(event)
         args = event.message_str.strip().split()
         if len(args) < 2:
             yield event.plain_result(
@@ -471,6 +509,7 @@ class JMCosmosPlugin(Star):
     @filter.command("jmauthor")
     async def cmd_author(self, event: AstrMessageEvent):
         """搜索作者作品: /jmauthor [作者名] [数量]"""
+        event = self._gate_event(event)
         parts = event.message_str.strip().split()
         if len(parts) < 3:
             yield event.plain_result("用法: /jmauthor [作者名] [数量]\n例如: /jmauthor 水龙敬 5")
@@ -517,6 +556,7 @@ class JMCosmosPlugin(Star):
     @filter.command("jmblackin")
     async def cmd_black_in(self, event: AstrMessageEvent, comic_id:str):
         """加入黑名单: /jmblackin [ID]"""
+        event = self._gate_event(event)
         await asyncio.to_thread(self.service.db.update_comic_is_backlist, comic_id=comic_id,is_backlist="1")
         yield event.plain_result(f"✅ 已将漫画 [{comic_id}] 加入黑名单")
 
@@ -524,12 +564,14 @@ class JMCosmosPlugin(Star):
     @filter.command("jmblackout")
     async def cmd_black_out(self, event: AstrMessageEvent, comic_id:str):
         """加入黑名单: /jmblackout [ID]"""
+        event = self._gate_event(event)
         await asyncio.to_thread(self.service.db.update_comic_is_backlist, comic_id=comic_id,is_backlist="0")
         yield event.plain_result(f"✅ 已将漫画 [{comic_id}] 移出黑名单")
 
     @filter.command("jmhis")
     async def cmd_history(self, event: AstrMessageEvent):
         """查询下载历史: /jmhis [ID]"""
+        event = self._gate_event(event)
         args = event.message_str.strip().split()
         if len(args) < 2:
             yield event.plain_result("请提供漫画ID，例如：/jmhis 12345")
@@ -559,6 +601,7 @@ class JMCosmosPlugin(Star):
     @filter.command("jmupdate")
     async def cmd_update_jmcomic(self, event: AstrMessageEvent):
         """强制更新jmcomic到最新版本: /jmupdate"""
+        event = self._gate_event(event)
         yield event.plain_result("⏳ 正在检查并更新 jmcomic 库...")
         
         try:
@@ -608,6 +651,7 @@ class JMCosmosPlugin(Star):
             comic_id(string): 漫画id
         '''
         """查询下载历史: /jmhis [ID]"""
+        event = self._gate_event(event)
         # 查询下载历史
         history_records = await asyncio.to_thread(
             self.service.db.get_download_history_by_comic, comic_id
