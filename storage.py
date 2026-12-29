@@ -1,5 +1,6 @@
 import os
-import shutil
+import tempfile
+import zipfile
 import time
 from datetime import datetime
 from typing import List, Tuple
@@ -33,6 +34,16 @@ class StorageManager:
 
     def get_pdf_path(self, comic_id: str) -> str:
         return self.get_path("pdfs", f"{comic_id}.pdf")
+
+    def zip_pdf(self, pdf_path: str) -> str:
+        """先写临时文件，压缩成功后再替换同名 ZIP。"""
+        zip_path = os.path.splitext(pdf_path)[0] + ".zip"
+        with tempfile.TemporaryDirectory(dir=self.dirs["temp"]) as tmp:
+            staging = os.path.join(tmp, os.path.basename(zip_path))
+            with zipfile.ZipFile(staging, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.write(pdf_path, arcname=os.path.basename(pdf_path))
+            os.replace(staging, zip_path)
+        return zip_path
 
     def get_download_dir(self, comic_id: str) -> str:
         # 简化原有的复杂查找逻辑，推荐统一管理

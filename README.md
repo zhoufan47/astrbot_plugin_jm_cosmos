@@ -65,7 +65,7 @@ JM-Cosmos 是一个基于 AstrBot 开发的 JM 漫画下载插件，支持漫画
 
 ### 基础命令
 
-- `/jm [ID]` - 下载漫画为 PDF 并发送
+- `/jm [ID]` - 按配置发送 PDF 或包含 PDF 的 ZIP
 - `/jminfo [ID]` - 查看漫画信息
 - `/jmlogin` - 登陆
 - `/xp大调查 @用户` 调查某个用户的XP，可能会被LLM审核阻断
@@ -116,6 +116,9 @@ JM-Cosmos 是一个基于 AstrBot 开发的 JM 漫画下载插件，支持漫画
 - **代理设置** (`proxy`): HTTP 代理，如 http://127.0.0.1:7890
 - **登录凭证** (`avs_cookie`): 登录 Cookie
 - **线程控制** (`max_threads`): 最大下载线程数
+- **下载输出格式** (`output_mode`) 适用于 `/jm` 和 LLM 下载工具，生存模式下同样生效。Discord 转发仍使用 PDF。
+  - `PDF`（默认）直接发送 `ID.pdf`。
+  - `PDF+ZIP` 先生成 `ID.pdf`，再将它压缩为 `ID.zip`，只发送 ZIP。若设置了 PDF 密码，解压无需密码，打开 PDF 时需输入密码。
 - **调试选项** (`debug_mode`): 调试模式开关
 
 ## ◎ 文件结构
@@ -131,7 +134,7 @@ JM-Cosmos 是一个基于 AstrBot 开发的 JM 漫画下载插件，支持漫画
 位于 `AstrBot/data/plugin_data/jm_cosmos/`:
 
 - `downloads/` - 下载的漫画图片目录
-- `pdfs/` - 生成的 PDF 文件目录
+- `pdfs/` - 生成的 PDF 和 ZIP 文件目录
 - `covers/` - 漫画封面缓存目录
 - `logs/` - 日志文件目录
 

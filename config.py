@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -17,6 +17,7 @@ class PluginConfig(BaseModel):
     is_jm_login: bool = False
     is_discord_post: bool = False
     discord_post_api_url: Optional[str] = None
+    output_mode: Literal["PDF", "PDF+ZIP"] = "PDF"
     pdf_password: Optional[str] = None
     survival_mode: bool = False
     llm_provider_id: Optional[str] = None

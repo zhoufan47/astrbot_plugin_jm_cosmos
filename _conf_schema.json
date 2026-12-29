@@ -76,9 +76,16 @@
   "survival_mode": {
         "description": "生存模式",
         "type": "bool",
-        "hint": "启用后仅发送 PDF 文件和错误提示（以 ❌ 开头的消息），不发送任何其他信息，同时关闭 Discord 转发与画风评估",
+        "hint": "启用后仅发送所选格式的文件和错误提示（以 ❌ 开头的消息），不发送任何其他信息，同时关闭 Discord 转发与画风评估",
         "default": false
     },
+  "output_mode": {
+    "description": "下载输出格式",
+    "type": "string",
+    "options": ["PDF", "PDF+ZIP"],
+    "default": "PDF",
+    "hint": "PDF 直接发送 PDF 文件。PDF+ZIP 将 PDF 压缩后只发送 ZIP，密码仅用于包内的 PDF。"
+  },
   "pdf_password": {
     "description": "PDF密码",
     "type": "string",

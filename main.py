@@ -16,7 +16,7 @@ from .service import JMCosmosService
 
 
 class _SurvivalEvent:
-    """生存模式下的 event 代理：只放行 PDF 文件和以 ❌ 开头的错误提示，其余消息替换为空结果"""
+    """生存模式下的 event 代理：只放行文件和以 ❌ 开头的错误提示，其余消息替换为空结果"""
 
     def __init__(self, event: AstrMessageEvent):
         self._event = event
@@ -88,6 +88,21 @@ class JMCosmosPlugin(Star):
         """插件卸载时调用"""
         await self.service.shutdown()
 
+    async def _send_download(self, event: AstrMessageEvent, pdf_path: str):
+        path = pdf_path
+        try:
+            if self.cfg.output_mode == "PDF+ZIP":
+                path = await asyncio.to_thread(self.service.storage.zip_pdf, pdf_path)
+            file_size_mb = await asyncio.to_thread(os.path.getsize, path) / (1024 * 1024)
+        except Exception as exc:
+            logger.exception(f"准备下载文件失败 [{pdf_path}]: {exc}")
+            yield event.plain_result(f"❌ 无法生成 {self.cfg.output_mode} 下载文件，请联系管理员检查日志。")
+            return
+
+        if file_size_mb > 90:
+            yield event.plain_result(f"⚠️ 文件较大 ({file_size_mb:.2f}MB)，可能发送失败。")
+        yield event.chain_result([File(name=os.path.basename(path), file=path)])
+
     @filter.command("jm")
     async def cmd_download(self, event: AstrMessageEvent,comic_id:str):
         """下载漫画: /jm [ID]"""
@@ -140,12 +155,8 @@ class JMCosmosPlugin(Star):
                 except Exception as e:
                     logger.error(f"推送到 Discord 失败: {e}")
             if pdf_path:
-                file_size_mb = await asyncio.to_thread(os.path.getsize, pdf_path) / (1024 * 1024)
-                if file_size_mb > 90:
-                    yield event.plain_result(f"⚠️ 文件较大 ({file_size_mb:.2f}MB)，可能发送失败。")
-
-                # 直接发送文件组件，AstrBot 会自动处理适配器逻辑
-                yield event.chain_result([File(name=f"{comic_id}.pdf", file=pdf_path)])
+                async for result in self._send_download(event, pdf_path):
+                    yield result
 
             # 4. 画风评估：直接使用已下载的封面图片发送给 LLM 评分研判
             try:
@@ -264,12 +275,8 @@ class JMCosmosPlugin(Star):
                 except Exception as e:
                     logger.error(f"推送到 Discord 失败: {e}")
             if pdf_path:
-                file_size_mb = await asyncio.to_thread(os.path.getsize, pdf_path) / (1024 * 1024)
-                if file_size_mb > 90:
-                    yield event.plain_result(f"⚠️ 文件较大 ({file_size_mb:.2f}MB)，可能发送失败。")
-
-                # 直接发送文件组件，AstrBot 会自动处理适配器逻辑
-                yield event.chain_result([File(name=f"{comic_id}.pdf", file=pdf_path)])
+                async for result in self._send_download(event, pdf_path):
+                    yield result
 
 
     @filter.command("xp大调查")
