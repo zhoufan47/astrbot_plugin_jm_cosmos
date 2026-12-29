@@ -109,22 +109,22 @@ class JMCosmosPlugin(Star):
         event = self._gate_event(event)
         sender_id = event.get_sender_id()
         sender_name = event.get_sender_name()
-
-        # 发送"开始下载"的提示
-        yield event.plain_result(f"⏳ 开始请求下载 [{comic_id}]...")
-        count = self.service.db.get_comic_download_count(comic_id)
-        if count > 0:
-            last_download_user_id = self.service.db.get_last_download_user(comic_id)
-            first_download_user_id = self.service.db.get_first_download_user(comic_id)
-            last_user = self.service.db.get_user_by_id(last_download_user_id)
-            first_user = self.service.db.get_user_by_id(first_download_user_id)
-            try:
-                yield event.plain_result(
-                    f"漫画[{comic_id}]已经被下载了 {count} 次，首次下载用户是 {first_user.UserName} ,上一次下载用户是 {last_user.UserName} ")
-            except Exception as e:
-                logger.error(f"获取用户信息失败: {e}")
-        else:
-            yield event.plain_result(f"漫画[{comic_id}]是第一次下载,你发现了新大陆！")
+        if not self.cfg.survival_mode:
+            # 发送"开始下载"的提示
+            yield event.plain_result(f"⏳ 开始请求下载 [{comic_id}]...")
+            count = self.service.db.get_comic_download_count(comic_id)
+            if count > 0:
+                last_download_user_id = self.service.db.get_last_download_user(comic_id)
+                first_download_user_id = self.service.db.get_first_download_user(comic_id)
+                last_user = self.service.db.get_user_by_id(last_download_user_id)
+                first_user = self.service.db.get_user_by_id(first_download_user_id)
+                try:
+                    yield event.plain_result(
+                        f"漫画[{comic_id}]已经被下载了 {count} 次，首次下载用户是 {first_user.UserName} ,上一次下载用户是 {last_user.UserName} ")
+                except Exception as e:
+                    logger.error(f"获取用户信息失败: {e}")
+            else:
+                yield event.plain_result(f"漫画[{comic_id}]是第一次下载,你发现了新大陆！")
         # 调用业务层
         result_msg = await self.service.download_comic(comic_id, sender_id, sender_name)
         yield event.plain_result(result_msg)
