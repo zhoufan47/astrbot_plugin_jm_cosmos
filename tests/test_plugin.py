@@ -82,6 +82,35 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(self.provider.option, option)
             self.assertEqual(self.plugin.cfg.jm_username, "a")
 
+    def test_api_initialization_retry_and_reuse(self):
+        client = Mock()
+        module = jmcomic.JmModuleConfig
+        failure = jmcomic.RequestRetryAllFailException("failed /setting", {})
+        with patch.object(module, "DOMAIN_API_UPDATED_LIST", ["updated.test"], create=True), \
+             patch.object(jmcomic.JmOption, "new_jm_client", side_effect=[failure, client]) as new:
+            option = self.setup_service(mode="api", proxy="http://proxy.test")
+            self.assertIs(self.provider.client, client)
+            self.assertIs(option.build_jm_client(), client)
+            self.assertEqual(new.call_count, 2)
+            self.assertEqual(new.call_args.kwargs["domain_list"], [*module.DOMAIN_API_LIST, "updated.test"])
+            self.assertEqual(option.client.impl, "api")
+
+    async def test_api_failure_reports_cause_without_secrets(self):
+        with patch.object(jmcomic.JmOption, "new_jm_client", side_effect=TimeoutError("private-token")):
+            self.setup_service(mode="api", survival_mode=True)
+            results = [r async for r in self.plugin.cmd_download(self.event, "123")]
+        self.assertIn("API", results[0])
+        self.assertIn("连接超时", results[0])
+        self.assertNotIn("private-token", results[0])
+
+    def test_api_login_failure_does_not_retry_credentials(self):
+        with patch.object(jmcomic.JmOption, "new_jm_client", return_value=Mock()), \
+             patch.object(jmcomic.JmOption, "login_with_option_auth", autospec=True,
+                          side_effect=TimeoutError("private-token")) as login:
+            self.setup_service(mode="api", is_jm_login=True, jm_username="user", jm_passwd="pass")
+            self.assertIsNone(self.provider.client)
+            login.assert_called_once()
+
     def test_provider_fallback(self):
         self.plugin.cfg = PluginConfig(art_style_llm_provider_id="art", llm_provider_id="general")
         context = self.plugin.context

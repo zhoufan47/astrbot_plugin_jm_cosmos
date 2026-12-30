@@ -1,3 +1,4 @@
+import inspect
 import os
 import tempfile
 import traceback
@@ -22,6 +23,7 @@ class JMProvider:
         self.config = config
         self.storage = storage
         self.client = None
+        self._init_error = ""
         self._thread_pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=1,  # 逐本排队，图片并发由 jmcomic 统一控制
             thread_name_prefix="jm_worker"
@@ -66,7 +68,7 @@ class JMProvider:
             # build_jm_client 会缓存下载客户端。复制选项保留登录态并清除旧缓存。
             option = self.option.copy_option()
             option.client["domain"] = list(domains)
-            client = option.new_jm_client() if self.client is not None else None
+            client = option.build_jm_client() if self.client is not None else None
 
         save(domains)
         self.config.domain_list = list(domains)
@@ -74,21 +76,72 @@ class JMProvider:
             self.option, self.client = option, client
 
     @staticmethod
-    def _create_client(option, config):
-        if config.is_jm_login:
-            if not config.jm_username or not config.jm_passwd:
-                raise ValueError("缺少 JM 登录凭证")
-            option.auth["username"] = config.jm_username
-            option.auth["password"] = config.jm_passwd
-            option.login_with_option_auth(force=True)
-        return option.new_jm_client()
+    def _build_client(option, config):
+        # 使用与下载器相同的缓存，避免下载时再次初始化 /setting。
+        try:
+            return option.build_jm_client()
+        except (jmcomic.RequestRetryAllFailException, TimeoutError, ConnectionError):
+            if config.mode != "api":
+                raise
+            # 自动更新的 API 地址可能全部不可达。只改本实例，不改库的全局配置。
+            module = jmcomic.JmModuleConfig
+            updated = getattr(module, "DOMAIN_API_UPDATED_LIST", None) or []
+            domains = list(dict.fromkeys([*module.DOMAIN_API_LIST, *updated]))
+            logger.warning("JM API 初始化连接失败，使用内置和自动发现的 API 域名重试")
+            return option.build_jm_client(domain_list=domains)
+
+    @classmethod
+    def _create_client(cls, option, config):
+        if not config.is_jm_login:
+            return cls._build_client(option, config)
+        if not config.jm_username or not config.jm_passwd:
+            raise ValueError("缺少 JM 登录凭证")
+        option.auth["username"] = config.jm_username
+        option.auth["password"] = config.jm_passwd
+        # 新版可直接复用已初始化的客户端，只对建连重试，不重复提交账号密码。
+        if "client" in inspect.signature(option.login_with_option_auth).parameters:
+            client = cls._build_client(option, config)
+            option.login_with_option_auth(force=True, client=client)
+            return client
+        option.login_with_option_auth(force=True)
+        return cls._build_client(option, config)
+
+    def _describe_init_failure(self, exc):
+        config = self.config
+        if config.is_jm_login and not (config.jm_username and config.jm_passwd):
+            return "已开启 JM 账密登录，请填写用户名和密码或关闭账密登录"
+        # 原始请求异常可能包含代理凭证、请求头等私密信息。
+        errors = getattr(exc, "errors", None)
+        if isinstance(errors, list) and errors and isinstance(errors[-1], dict):
+            exc = errors[-1].get("error") or exc
+        kind = type(exc).__name__
+        mode = "API" if config.mode == "api" else "网页"
+        if isinstance(exc, ImportError):
+            hint = "请按 requirements.txt 安装插件依赖并重启 AstrBot"
+        elif isinstance(exc, AttributeError):
+            hint = "请核对 AstrBot 环境中的 jmcomic 版本，至少需要 2.7.14"
+        elif "DNS" in kind or kind == "gaierror":
+            hint = "域名解析失败，请检查机器人所在环境的 DNS 和代理"
+        elif "Proxy" in kind:
+            hint = "代理连接失败，请检查插件代理地址和端口"
+        elif "Timeout" in kind:
+            hint = "连接超时，请检查机器人网络和代理"
+        elif config.is_jm_login:
+            hint = "请检查 JM 登录凭证及网络连接"
+        elif config.mode == "api":
+            hint = "请检查 API 网络和代理，或切换到 html 后执行 /jmdomain"
+        else:
+            hint = "请检查代理或执行 /jmdomain 更新网页镜像"
+        return f"JM {mode} 客户端初始化失败（{kind}），{hint}"
 
     def login(self) -> bool:
         try:
             self.client = self._create_client(self.option, self.config)
+            self._init_error = ""
             return True
         except Exception as exc:
-            logger.error(f"JM 客户端初始化失败，请检查登录配置及网络 ({type(exc).__name__})")
+            self._init_error = self._describe_init_failure(exc)
+            logger.error(f"{self._init_error}，jmcomic {getattr(jmcomic, '__version__', '未知')}")
             return False
 
     def login_with_credentials(self, username: str, password: str) -> bool:
@@ -187,7 +240,7 @@ class JMProvider:
     def _download_sync(self, comic_id: str):
         """同步下载逻辑 (运行在线程池中)"""
         if not self.client and not self.login():
-            raise RuntimeError("JM 客户端初始化失败")
+            raise RuntimeError(self._init_error)
         result = jmcomic.download_album(comic_id, self.option)
         path = self.storage.get_pdf_path(comic_id)
         exports = result.manifest.get_export_filepath_list("pdf")
