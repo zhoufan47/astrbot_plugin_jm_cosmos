@@ -82,3 +82,6 @@ fabric.properties
 #本地测试DB
 /jm_cosmos.db
 /.idea/*
+
+__pycache__/
+.DS_Store

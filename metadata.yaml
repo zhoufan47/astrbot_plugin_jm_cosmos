@@ -1,5 +1,6 @@
 name: jm_cosmos
-version: 1.12.3
+display_name: JM-Cosmos
+version: "1.13.0"
 author: zhoufan47
-description: 下载JM漫画并转为PDF，以GEMILUXVII的版本为基础进行了优化和客制化修改
+desc: JM 漫画搜索与下载，支持 PDF 加密、ZIP 打包、自动检测镜像域名、下载统计和画风评估。
 repo: https://github.com/zhoufan47/astrbot_plugin_jm_cosmos

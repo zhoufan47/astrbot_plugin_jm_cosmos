@@ -2,12 +2,11 @@ import asyncio
 import os
 import json
 import opencc
-from collections import Counter
-from typing import Optional, List, Tuple
+from typing import Optional, Tuple
 from astrbot.api import logger, html_renderer
 
 from .config import PluginConfig
-from .models import ComicInfo
+from .models import ComicInfo, DownloadResult
 from .storage import StorageManager
 from .provider import JMProvider
 from .database import DBManager
@@ -40,43 +39,53 @@ class JMCosmosService:
         # 初始化登录
         self.provider.login()
 
-    def convert_text(self, text: str) -> str:
-        return self.cc.convert(text)
+    def _simplify(self, info: ComicInfo):
+        info.title = self.cc.convert(info.title)
+        info.tags = [self.cc.convert(tag) for tag in info.tags]
+
+    async def get_cover(self, comic_id: str) -> Optional[str]:
+        return await asyncio.to_thread(self.provider.download_cover, comic_id)
 
     async def get_comic_info(self, comic_id: str) -> Tuple[Optional[ComicInfo], Optional[str]]:
         info = await asyncio.to_thread(self.provider.get_comic_detail, comic_id)
         if not info:
             return None, None
-        info.title = self.convert_text(info.title)
-        info.tags = [self.convert_text(t) for t in info.tags]
-        logger.info(f"正在下载漫画封面: {comic_id}")
-        has_cover, cover_path = await asyncio.to_thread(self.provider.download_cover, comic_id)
-        info.cover_path = cover_path
+        self._simplify(info)
+        if self.config.show_cover:
+            info.cover_path = await self.get_cover(info.id)
         if not await asyncio.to_thread(self.db.is_comic_exists, comic_id):
-            await asyncio.to_thread(self.db.add_comic, comic_id, info.title, ','.join(info.tags))
-        if not has_cover:
-            cover_path = None
-        return info, cover_path
+            await asyncio.to_thread(self.db.add_comic, comic_id, info.title, ",".join(info.tags))
+        return info, info.cover_path
 
-    async def download_comic(self, comic_id: str, user_id: str, user_name: str) -> str:
+    def download_summary(self, comic_id: str) -> str:
+        count = self.db.get_comic_download_count(comic_id)
+        if not count:
+            return ""
+        first = self.db.get_user_by_id(self.db.get_first_download_user(comic_id))
+        last = self.db.get_user_by_id(self.db.get_last_download_user(comic_id))
+        summary = f"漫画[{comic_id}]已经被下载了 {count} 次"
+        if first and last:
+            summary += f"，首次下载用户是 {first.UserName}，上一次下载用户是 {last.UserName}"
+        return summary
+
+    async def download_comic(self, comic_id: str, user_id: str, user_name: str) -> DownloadResult:
         comic = await asyncio.to_thread(self.db.get_comic_by_id, comic_id)
-        if comic and str(comic.IsBacklist) == '1':
-            return "❌ 该漫画已在黑名单中"
-        if not await asyncio.to_thread(self.db.get_user_by_id, user_id):
-            await asyncio.to_thread(self.db.add_user, user_id, user_name)
+        if comic and str(comic.IsBacklist) == "1":
+            return DownloadResult(success=False, message="该漫画已在黑名单中")
         has_space, _ = await asyncio.to_thread(self.storage.check_space)
         if not has_space:
-            return "❌ 磁盘空间不足，请联系管理员清理"
-        success, msg = await self.provider.download_comic_async(comic_id)
-        if not success:
-            return f"❌ 下载失败: {msg}"
-        await asyncio.to_thread(self.db.insert_download, user_id, comic_id)
-        await asyncio.to_thread(self.db.add_comic_download_count, comic_id)
-        pdf_path = self.storage.get_pdf_path(comic_id)
-        if os.path.exists(pdf_path):
-            return "✅ 下载完成"
-        else:
-            return "⚠️ 下载似乎完成了，但未找到生成的 PDF 文件"
+            return DownloadResult(success=False, message="磁盘空间不足，请联系管理员清理")
+        result = await self.provider.download_comic_async(comic_id)
+        if result.success:
+            info = result.info
+            self._simplify(info)
+            try:
+                await asyncio.to_thread(
+                    self.db.record_download, user_id, user_name, comic_id, info.title, ",".join(info.tags)
+                )
+            except Exception:
+                logger.exception("保存下载记录失败")
+        return result
 
     async def investigate_user(self, user_id: str, llm_provider=None) -> Tuple[Optional[str], str]:
         """
@@ -259,10 +268,6 @@ class JMCosmosService:
         except Exception as e:
             logger.error(f"LLM 画风评估失败: {e}")
             return False, f"画风评估失败: {e}"
-
-    async def get_pdf_file(self, comic_id: str) -> Optional[str]:
-        path = await asyncio.to_thread(self.storage.get_pdf_path, comic_id)
-        return path if await asyncio.to_thread(os.path.exists, path) else None
 
     async def shutdown(self):
         await asyncio.to_thread(self.provider.close)

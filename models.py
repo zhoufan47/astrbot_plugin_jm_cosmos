@@ -1,6 +1,6 @@
 from typing import List, Optional
 from pydantic import BaseModel, Field
-from datetime import datetime
+
 
 
 class ComicInfo(BaseModel):
@@ -30,12 +30,4 @@ class DownloadResult(BaseModel):
     success: bool
     message: str
     file_path: Optional[str] = None
-    file_type: str = "pdf"  # pdf, zip, image_folder
-
-
-class StorageStatus(BaseModel):
-    """存储状态模型"""
-    total_mb: float
-    used_mb: float
-    free_mb: float
-    percent: float
+    info: Optional[ComicInfo] = None

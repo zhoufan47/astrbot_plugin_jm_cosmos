@@ -1,6 +1,6 @@
-pydantic
+pydantic>=2
 opencc
-jmcomic>=2.7.0
-PyYAML>=6.0
+jmcomic>=2.7.14
+pikepdf
 curl_cffi>=0.15.1b1
 img2pdf

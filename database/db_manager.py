@@ -1,4 +1,5 @@
 # db_manager.py
+from contextlib import closing, contextmanager
 import sqlite3
 import os
 from astrbot.api import logger
@@ -16,13 +17,19 @@ class DBManager:
         self.db_path = db_path
         self.init_database()
 
+    @contextmanager
+    def _connection(self):
+        # sqlite3 的事务上下文仅负责提交和回滚，连接需单独关闭。
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            yield conn
+
     def init_database(self):
         """初始化数据库和表结构"""
         try:
             # 确保数据库目录存在
             os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
 
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
 
                 # 创建用户表Users   ID:自动编号   UserId:用户QQ     UserName:用户名
@@ -61,7 +68,6 @@ class DBManager:
                                     )
                                 """)
 
-                conn.commit()
                 logger.info("数据库初始化完成")
         except Exception as e:
             logger.error(f"数据库初始化失败: {e}")
@@ -70,13 +76,12 @@ class DBManager:
     def add_user(self, user_id: str, user_name: Optional[str] = None) -> bool:
         """添加新用户"""
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                                 INSERT INTO users (UserId, UserName)
                                 VALUES (?, ?)
                                 """, (user_id, user_name))
-                conn.commit()
                 logger.info(f"用户 {user_name} 添加成功")
                 return True
         except sqlite3.IntegrityError as e:
@@ -89,12 +94,11 @@ class DBManager:
     def delete_user(self, user_id: str) -> bool:
         """删除用户"""
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                                 DELETE FROM Users WHERE UserId=?
                                 """, user_id)
-                conn.commit()
                 logger.info(f"用户 {user_id} 删除成功")
                 return True
         except sqlite3.IntegrityError as e:
@@ -107,14 +111,13 @@ class DBManager:
     def add_comic(self, comic_id: str, comic_name: str, tags: str) -> bool:
         """添加新漫画"""
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                                 INSERT INTO Comics (ComicId, ComicName, DownloadCount, Tags,DownloadDate)
                                 VALUES (?, ?, ?, ?,?)
                                 """, (comic_id, comic_name,0, tags,datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
                 )
-                conn.commit()
                 logger.info(f"漫画 {comic_id} 添加成功")
                 return True
         except sqlite3.IntegrityError as e:
@@ -128,7 +131,7 @@ class DBManager:
         logger.info(f"开始查询用户{user_id}")
         """根据ID获取用户"""
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute('''
                     SELECT id, UserId, UserName
@@ -151,7 +154,7 @@ class DBManager:
             一个UserId。
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                                 SELECT UserId
@@ -174,7 +177,7 @@ class DBManager:
             一个ComicId。
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                                 SELECT ComicId
@@ -198,52 +201,36 @@ class DBManager:
             is_backlist: 是否黑名单
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                                 UPDATE Comics
                                 SET IsBacklist = ?
                                 WHERE ComicId = ?
                                 """, (is_backlist,comic_id))
-                conn.commit()
         except sqlite3.Error as e:
             return f"更新漫画的是否黑名单标示时发生错误：{e}"
 
-    def insert_download(self, user_id,comic_id):
-        """
-        向 download 表中插入一条新记录。
-        Args:
-            comicId: 车牌号
-        """
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
-                cursor.execute("""
-                                INSERT INTO Downloads (UserId, ComicId, DownloadDate)
-                                VALUES (?, ?, ?)
-                                """, (user_id, comic_id,datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-                conn.commit()
-        except sqlite3.Error as e:
-            return f"插入下载记录时发生错误：{e}"
-
-
-    def add_comic_download_count(self, comic_id):
-        """
-        更新漫画的下载次数+1。
-        Args:
-            comic_id: 车牌号
-        """
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
-                cursor.execute("""
-                                UPDATE Comics
-                                SET DownloadCount = DownloadCount + 1
-                                WHERE ComicId = ?
-                                """, (comic_id,))
-                conn.commit()
-        except sqlite3.Error as e:
-            return f"更新漫画下载次数时发生错误：{e}"
+    def record_download(self, user_id, user_name, comic_id, title, tags):
+        """同一事务中保存用户、漫画、下载记录和计数，兼容旧表无唯一索引的情况。"""
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connection() as conn:
+            conn.execute("""
+                INSERT INTO Users (UserId, UserName)
+                SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM Users WHERE UserId = ?)
+            """, (user_id, user_name or "匿名用户", user_id))
+            updated = conn.execute("""
+                UPDATE Comics SET DownloadCount = DownloadCount + 1, DownloadDate = ?,
+                    ComicName = ?, Tags = ? WHERE ComicId = ?
+            """, (now, title, tags, comic_id))
+            if not updated.rowcount:
+                conn.execute("""
+                    INSERT INTO Comics (ComicId, ComicName, Tags, DownloadDate, DownloadCount)
+                    VALUES (?, ?, ?, ?, 1)
+                """, (comic_id, title, tags, now))
+            conn.execute("""
+                INSERT INTO Downloads (UserId, ComicId, DownloadDate) VALUES (?, ?, ?)
+            """, (user_id, comic_id, now))
 
     def get_comic_download_count(self, comic_id):
         """
@@ -254,7 +241,7 @@ class DBManager:
             一个数字，表示漫画的下载次数。
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""SELECT COUNT(1)
                                    FROM Downloads
@@ -276,7 +263,7 @@ class DBManager:
             一个数字，表示漫画的下载次数。
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""SELECT UserId
                                    FROM Downloads
@@ -299,7 +286,7 @@ class DBManager:
             一个数字，表示漫画的下载次数。
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""SELECT COUNT(1) from Downloads where userid=?
                                 """, (user_id,))
@@ -320,7 +307,7 @@ class DBManager:
             一个数字，表示漫画的下载次数。
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                 WITH RECURSIVE UserComics AS (
@@ -365,7 +352,7 @@ class DBManager:
             一个数字，表示漫画的下载次数。
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""SELECT UserId
                                    FROM Downloads
@@ -382,7 +369,7 @@ class DBManager:
     def get_comic_by_id(self, comic_id: str) -> Optional[Comic]:
         """根据ID获取漫画"""
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute('''
                     SELECT id, ComicId, ComicName,DownloadDate,DownloadCount,Tags,IsBacklist
@@ -406,7 +393,7 @@ class DBManager:
         """
         try:
             logger.info(f"查询标签最常下载的作者ID: {custom_tag}")
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""SELECT UserId FROM (SELECT A.UserId,COUNT(A.ComicId) 
                                         download_count FROM DOWNLOADS A 
@@ -433,7 +420,7 @@ class DBManager:
         """
         try:
             logger.info(f"查询标签[{custom_tag}]下载次数超过{min_count}的用户")
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""SELECT A.UserId, COUNT(A.ComicId) AS download_count
                                     FROM Downloads A
@@ -454,7 +441,7 @@ class DBManager:
     def is_comic_exists(self, comic_id):
         try:
             logger.info(f"查询漫画数据是否存在: {comic_id}")
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""SELECT ComicId From Comics where ComicId=?
                                 """, (comic_id,))
@@ -471,7 +458,7 @@ class DBManager:
         """获取用户下载的所有漫画及其标签"""
         try:
             logger.info(f"查询用户下载漫画记录: {user_id}")
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute("""
                     WITH RECURSIVE UserComics AS (
@@ -520,7 +507,7 @@ ORDER BY TagCount DESC;
             列表，每项包含 (用户名, 下载时间)
         """
         try:
-            with sqlite3.connect(self.db_path) as conn:
+            with self._connection() as conn:
                 cursor = conn.cursor()
                 # 查询Downloads表中的记录，连接Users表获取用户名
                 cursor.execute("""
